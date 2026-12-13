@@ -1,4 +1,5 @@
 import type { AiSemanticProgress } from '~/shared/aiSemantic'
+import type { GlobalPickerNavigatePayload } from '~/shared/globalPicker'
 import {
   type CloudDownloadStatus,
   normalizeCodeSelectionState,
@@ -10,12 +11,14 @@ import {
   useHttpApp,
   useHttpSpaceInit,
   useMathNotebook,
+  useNoteContent,
   useNoteFolders,
   useNotes,
   useNotesApp,
   useNotesDashboard,
   useNotesGraph,
   useNoteTags,
+  useNoteUpdate,
   useSemanticIndexing,
   useSnippets,
   useSnippetUpdate,
@@ -28,7 +31,7 @@ import { router, RouterName } from '@/router'
 import { getActiveSpaceId } from '@/spaceDefinitions'
 import { retryNotesAssetImages } from '@/utils/notesAssetHydration'
 import { repository } from '../../../../package.json'
-import { handleDeepLink } from './deepLinks'
+import { handleDeepLink, openSnippetDeepLink } from './deepLinks'
 import { registerLifecycleListener } from './lifecycle'
 
 const { state, isCodeSpaceInitialized } = useApp()
@@ -41,7 +44,12 @@ const {
   getSnippets,
   refreshSelectedSnippet,
 } = useSnippets()
-const { hasBusyContentUpdates } = useSnippetUpdate()
+const {
+  hasBusyContentUpdates,
+  flushPendingUpdates: flushSnippetUpdates,
+} = useSnippetUpdate()
+const { flushPendingNoteContent } = useNoteContent()
+const { flushPendingUpdates: flushNoteUpdates } = useNoteUpdate()
 const { shouldSkipStorageSyncRefresh } = useStorageMutation()
 const {
   reloadFromDisk: reloadMathFromDisk,
@@ -185,7 +193,12 @@ function scheduleStorageSyncRefresh(delayOverride?: number) {
 }
 
 export function registerSystemListeners() {
-  registerLifecycleListener(flushMathWrites)
+  registerLifecycleListener(
+    flushMathWrites,
+    flushSnippetUpdates,
+    flushPendingNoteContent,
+    flushNoteUpdates,
+  )
   ipc.on('system:deep-link', async (_, url: string) => {
     try {
       await handleDeepLink(url)
@@ -256,6 +269,22 @@ export function registerSystemListeners() {
   refreshSemanticIndexingStatus().catch((error) => {
     console.error('Failed to get semantic indexing status:', error)
   })
+
+  ipc.on(
+    'system:global-picker:navigate-snippet',
+    async (_, payload: GlobalPickerNavigatePayload) => {
+      if (!payload || !Number.isInteger(payload.snippetId))
+        return
+      await openSnippetDeepLink(payload.snippetId)
+      if (
+        payload.contentIndex !== undefined
+        && Number.isInteger(payload.contentIndex)
+        && payload.contentIndex >= 0
+      ) {
+        state.snippetContentIndex = payload.contentIndex
+      }
+    },
+  )
 
   ipc.on('system:error', (_, payload) => {
     console.error(`[system][${payload.context}]`, payload)

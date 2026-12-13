@@ -1,5 +1,5 @@
 import type {
-  SnippetContentsAdd,
+  SnippetContentsUpdate,
   SnippetsUpdate,
 } from '../services/api/generated'
 import { isRetriableSaveError } from '@/utils'
@@ -14,7 +14,7 @@ interface UpdateQueueItem {
 interface UpdateContentQueueItem {
   snippetId: number
   contentId: number
-  data: SnippetContentsAdd
+  data: SnippetContentsUpdate
 }
 
 const UPDATE_DEBOUNCE_TIME = 500
@@ -33,7 +33,10 @@ const metadataUpdateTimers = ref<Map<string, ReturnType<typeof setTimeout>>>(
 const contentUpdateTimers = ref<Map<string, ReturnType<typeof setTimeout>>>(
   new Map(),
 )
-const inFlightContentKeys = ref<Set<string>>(new Set())
+const inFlightContentPatches = ref<Map<string, SnippetContentsUpdate>>(
+  new Map(),
+)
+const inFlightMetadataUpdates = new Map<string, Promise<void>>()
 const inFlightContentUpdates = new Map<string, Promise<void>>()
 const retryAttemptsByKey = ref<Map<string, number>>(new Map())
 
@@ -61,35 +64,66 @@ function scheduleMetadataUpdate(
 
   const timer = setTimeout(() => {
     metadataUpdateTimers.value.delete(key)
-    void flushMetadataUpdate(snippetId)
+    void flushMetadataUpdate(key).catch(error => console.error(error))
   }, delayMs)
 
   metadataUpdateTimers.value.set(key, timer)
 }
 
-async function flushMetadataUpdate(snippetId: number) {
-  const key = `${snippetId}`
+function flushMetadataUpdate(key: string): Promise<void> {
+  const pending = inFlightMetadataUpdates.get(key)
+  if (pending)
+    return pending
   const update = updateQueue.value.get(key)
-  if (!update) {
-    return
-  }
+  if (!update)
+    return Promise.resolve()
 
+  const timer = metadataUpdateTimers.value.get(key)
+  if (timer) {
+    clearTimeout(timer)
+    metadataUpdateTimers.value.delete(key)
+  }
   updateQueue.value.delete(key)
 
-  try {
-    await updateSnippet(update.snippetId, update.data)
-    retryAttemptsByKey.value.delete(key)
-  }
-  catch (error) {
-    console.error(error)
-
-    // Временный сбой возвращает payload в очередь и ретраит с backoff:
-    // иначе правка метаданных молча гибла бы. Более свежий ввод приоритетнее.
-    if (isRetriableSaveError(error) && !updateQueue.value.has(key)) {
-      updateQueue.value.set(key, update)
-      scheduleMetadataUpdate(snippetId, nextRetryDelay(key))
+  const saving = (async () => {
+    let failed = false
+    let shouldRetry = false
+    try {
+      await updateSnippet(update.snippetId, update.data)
+      retryAttemptsByKey.value.delete(key)
     }
-  }
+    catch (error) {
+      failed = true
+      shouldRetry = isRetriableSaveError(error)
+      // Временный сбой возвращает payload в очередь и ретраит с backoff:
+      // иначе правка метаданных молча гибла бы. Более свежий ввод приоритетнее.
+      if (shouldRetry) {
+        const queued = updateQueue.value.get(key)
+        if (!queued) {
+          updateQueue.value.set(key, update)
+        }
+        else {
+          updateQueue.value.set(key, {
+            ...queued,
+            data: { ...update.data, ...queued.data },
+          })
+        }
+      }
+      throw error
+    }
+    finally {
+      inFlightMetadataUpdates.delete(key)
+      const queued = updateQueue.value.get(key)
+      if (queued && (!failed || shouldRetry || queued !== update)) {
+        scheduleMetadataUpdate(
+          queued.snippetId,
+          shouldRetry ? nextRetryDelay(key) : undefined,
+        )
+      }
+    }
+  })()
+  inFlightMetadataUpdates.set(key, saving)
+  return saving
 }
 
 function getContentUpdateKey(snippetId: number, contentId: number) {
@@ -105,7 +139,7 @@ function flushContentUpdate(key: string): Promise<void> {
     return Promise.resolve()
 
   updateContentQueue.value.delete(key)
-  inFlightContentKeys.value.add(key)
+  inFlightContentPatches.value.set(key, update.data)
 
   const saving = (async () => {
     let failed = false
@@ -121,14 +155,22 @@ function flushContentUpdate(key: string): Promise<void> {
     catch (error) {
       failed = true
       shouldRetry = isRetriableSaveError(error)
-      // Даже постоянная ошибка оставляет несохранённый текст доступным
-      // для явного retry; автоматический backoff — только для временных.
-      if (!updateContentQueue.value.has(key))
+      const queued = updateContentQueue.value.get(key)
+      // Свежий PATCH может менять другие поля. Сохраняем прежние поля,
+      // отдавая приоритет более свежим значениям.
+      if (!queued) {
         updateContentQueue.value.set(key, update)
+      }
+      else {
+        updateContentQueue.value.set(key, {
+          ...queued,
+          data: { ...update.data, ...queued.data },
+        })
+      }
       throw error
     }
     finally {
-      inFlightContentKeys.value.delete(key)
+      inFlightContentPatches.value.delete(key)
       inFlightContentUpdates.delete(key)
       const queued = updateContentQueue.value.get(key)
       if (queued && (!failed || shouldRetry || queued !== update)) {
@@ -143,19 +185,69 @@ function flushContentUpdate(key: string): Promise<void> {
   return saving
 }
 
-async function flushSnippetContent(snippetId: number, contentId: number) {
-  const key = getContentUpdateKey(snippetId, contentId)
+async function drainUpdateKey(
+  key: string,
+  timers: Map<string, ReturnType<typeof setTimeout>>,
+  queue: Map<string, unknown>,
+  inFlight: Map<string, Promise<void>>,
+  flush: (targetKey: string) => Promise<void>,
+) {
   do {
-    const timer = contentUpdateTimers.value.get(key)
+    const timer = timers.get(key)
     if (timer) {
       clearTimeout(timer)
-      contentUpdateTimers.value.delete(key)
+      timers.delete(key)
     }
-    await flushContentUpdate(key)
-  } while (
-    updateContentQueue.value.has(key)
-    || inFlightContentUpdates.has(key)
+    await flush(key)
+  } while (queue.has(key) || inFlight.has(key))
+}
+
+async function flushSnippetContent(snippetId: number, contentId: number) {
+  const key = getContentUpdateKey(snippetId, contentId)
+  await drainUpdateKey(
+    key,
+    contentUpdateTimers.value,
+    updateContentQueue.value,
+    inFlightContentUpdates,
+    flushContentUpdate,
   )
+}
+
+async function flushPendingUpdates(): Promise<void> {
+  const metadataKeys = new Set([
+    ...updateQueue.value.keys(),
+    ...metadataUpdateTimers.value.keys(),
+    ...inFlightMetadataUpdates.keys(),
+  ])
+  const contentKeys = new Set([
+    ...updateContentQueue.value.keys(),
+    ...contentUpdateTimers.value.keys(),
+    ...inFlightContentUpdates.keys(),
+  ])
+
+  const results = await Promise.allSettled([
+    ...Array.from(metadataKeys, key =>
+      drainUpdateKey(
+        key,
+        metadataUpdateTimers.value,
+        updateQueue.value,
+        inFlightMetadataUpdates,
+        flushMetadataUpdate,
+      )),
+    ...Array.from(contentKeys, key =>
+      drainUpdateKey(
+        key,
+        contentUpdateTimers.value,
+        updateContentQueue.value,
+        inFlightContentUpdates,
+        flushContentUpdate,
+      )),
+  ])
+  results.forEach((result) => {
+    if (result.status === 'rejected') {
+      console.error(result.reason)
+    }
+  })
 }
 
 function scheduleContentUpdate(key: string, delayMs = UPDATE_DEBOUNCE_TIME) {
@@ -182,20 +274,29 @@ function addToUpdateQueue(snippetId: number, data: SnippetsUpdate) {
   // Новый ввод сбрасывает backoff: пользователь активен, сохранение снова
   // пробуется быстро.
   retryAttemptsByKey.value.delete(key)
+
+  if (inFlightMetadataUpdates.has(key)) {
+    return
+  }
+
   scheduleMetadataUpdate(snippetId)
 }
 
 function addToUpdateContentQueue(
   snippetId: number,
   contentId: number,
-  data: SnippetContentsAdd,
+  data: SnippetContentsUpdate,
 ) {
   markUserEdit()
   const key = getContentUpdateKey(snippetId, contentId)
-  updateContentQueue.value.set(key, { snippetId, contentId, data })
+  updateContentQueue.value.set(key, {
+    snippetId,
+    contentId,
+    data: { ...updateContentQueue.value.get(key)?.data, ...data },
+  })
   retryAttemptsByKey.value.delete(key)
 
-  if (inFlightContentKeys.value.has(key)) {
+  if (inFlightContentPatches.value.has(key)) {
     return
   }
 
@@ -204,19 +305,24 @@ function addToUpdateContentQueue(
 
 function getPendingContentUpdate(snippetId: number, contentId: number) {
   const key = getContentUpdateKey(snippetId, contentId)
-  return updateContentQueue.value.get(key)?.data
+  const inFlight = inFlightContentPatches.value.get(key)
+  const queued = updateContentQueue.value.get(key)?.data
+  return inFlight && queued ? { ...inFlight, ...queued } : (queued ?? inFlight)
 }
 
 function isContentUpdateBusy(snippetId: number, contentId: number) {
   const key = getContentUpdateKey(snippetId, contentId)
   return (
-    updateContentQueue.value.has(key) || inFlightContentKeys.value.has(key)
+    updateContentQueue.value.has(key) || inFlightContentPatches.value.has(key)
   )
 }
 
 function hasBusyContentUpdates() {
   return (
-    updateContentQueue.value.size > 0 || inFlightContentKeys.value.size > 0
+    updateContentQueue.value.size > 0
+    || inFlightContentPatches.value.size > 0
+    || updateQueue.value.size > 0
+    || inFlightMetadataUpdates.size > 0
   )
 }
 
@@ -224,8 +330,9 @@ export function useSnippetUpdate() {
   return {
     addToUpdateContentQueue,
     addToUpdateQueue,
-    getPendingContentUpdate,
+    flushPendingUpdates,
     flushSnippetContent,
+    getPendingContentUpdate,
     hasBusyContentUpdates,
     isContentUpdateBusy,
   }
