@@ -5,7 +5,12 @@ import type {
 } from '../../../shared/httpWebSocket'
 import { Buffer } from 'node:buffer'
 import WebSocket from 'ws'
-import { applyHttpApiKey } from '../../../shared/httpAuth'
+import {
+  applyHttpApiKey,
+  normalizeHttpAwsSigV4Config,
+  normalizeHttpOAuth2Config,
+  normalizeOAuth2TokenVariable,
+} from '../../../shared/httpAuth'
 import {
   applyHttpCollection,
   collectionVariables,
@@ -23,6 +28,7 @@ import { useHttpStorage } from '../../storage'
 import { getVaultPath } from '../../storage/providers/markdown/runtime/paths'
 import { resolveHttpCollection } from '../collection'
 import { createHistorySnapshot } from '../historySnapshot'
+import { collectAwsSigV4Secrets, signAwsSigV4 } from '../runtime/awsSigV4'
 import { applyAuth, resolveEnvironment } from '../runtime/execute'
 import { getHttpSession, isHttpSessionCurrent } from '../runtime/session'
 
@@ -117,12 +123,31 @@ export function connectWebSocket(owner: number, input: WsConnect): WsView {
   }
   const interpolate = (value: string) =>
     interpolateHttpVariables(value, variables)
+  const awsSigV4Config
+    = input.auth.type === 'awssigv4'
+      ? (() => {
+          const normalized = normalizeHttpAwsSigV4Config(input.auth.awsSigV4)
+          return {
+            accessKeyId: interpolate(normalized.accessKeyId),
+            secretAccessKey: interpolate(normalized.secretAccessKey),
+            region: interpolate(normalized.region),
+            service: interpolate(normalized.service),
+            ...(normalized.sessionToken !== undefined
+              ? { sessionToken: interpolate(normalized.sessionToken) }
+              : {}),
+          }
+        })()
+      : undefined
   const aiSecrets = [
     ...environment.secretValues,
     ...Object.values(session.variables),
     ...['token', 'password', 'value', 'username'].map(key =>
       interpolate((input.auth as unknown as Record<string, string>)[key] ?? ''),
     ),
+    ...(input.auth.type === 'oauth2' && input.auth.oauth2?.clientSecret
+      ? [interpolate(input.auth.oauth2.clientSecret)]
+      : []),
+    ...collectAwsSigV4Secrets(awsSigV4Config),
   ].filter(Boolean)
   input = applyHttpApiKey(input, variables)
   let url: URL
@@ -143,12 +168,33 @@ export function connectWebSocket(owner: number, input: WsConnect): WsView {
       if (q.enabled !== false && q.key)
         url.searchParams.append(interpolate(q.key), interpolate(q.value))
     }
-    const auth = {
-      ...input.auth,
-      token: interpolate(input.auth.token ?? ''),
-      username: interpolate(input.auth.username ?? ''),
-      password: interpolate(input.auth.password ?? ''),
-    }
+    const auth = input.auth.type === 'oauth2'
+      ? (() => {
+          const normalized = normalizeHttpOAuth2Config(input.auth.oauth2)
+          const oauth2 = {
+            ...normalized,
+            headerPrefix:
+              normalized.headerPrefix !== undefined
+                ? interpolate(normalized.headerPrefix)
+                : normalized.headerPrefix,
+            tokenVariable:
+              normalized.tokenVariable !== undefined
+                ? interpolate(normalized.tokenVariable)
+                : normalized.tokenVariable,
+          }
+          const tokenVar = normalizeOAuth2TokenVariable(oauth2.tokenVariable)
+          return {
+            ...input.auth,
+            oauth2,
+            token: variables[tokenVar] ?? '',
+          }
+        })()
+      : {
+          ...input.auth,
+          token: interpolate(input.auth.token ?? ''),
+          username: interpolate(input.auth.username ?? ''),
+          password: interpolate(input.auth.password ?? ''),
+        }
     headers = Object.fromEntries(
       applyAuth(
         auth,
@@ -160,6 +206,18 @@ export function connectWebSocket(owner: number, input: WsConnect): WsView {
           })),
       ).map(h => [h.key.toLowerCase(), h.value]),
     )
+    if (input.auth.type === 'awssigv4') {
+      const signed = signAwsSigV4({
+        method: 'GET',
+        url: url.toString().replace(/^ws(s?):/i, 'http$1:'),
+        headers,
+        config: awsSigV4Config,
+        includeContentSha256: false,
+      })
+      headers = Object.fromEntries(
+        Object.entries(signed).map(([key, value]) => [key.toLowerCase(), value]),
+      )
+    }
     // The transport owns handshake framing and subprotocol negotiation.
     for (const key of Object.keys(headers)) {
       if (
@@ -178,7 +236,13 @@ export function connectWebSocket(owner: number, input: WsConnect): WsView {
     if (/\{\{.*?\}\}/.test(decodeURI(url.toString())))
       throw new Error('invalid')
   }
-  catch {
+  catch (cause) {
+    if (
+      cause instanceof Error
+      && cause.message === 'HTTP_AWS_SIGV4_CONFIG_REQUIRED'
+    ) {
+      throw cause
+    }
     throw new Error('WS_INVALID')
   }
   disposeWebSocket(owner)
@@ -193,7 +257,13 @@ export function connectWebSocket(owner: number, input: WsConnect): WsView {
       rejectUnauthorized: !input.skipCertificateVerification,
     })
   }
-  catch {
+  catch (cause) {
+    if (
+      cause instanceof Error
+      && cause.message === 'HTTP_AWS_SIGV4_CONFIG_REQUIRED'
+    ) {
+      throw cause
+    }
     throw new Error('WS_INVALID')
   }
   const connection: Connection = {

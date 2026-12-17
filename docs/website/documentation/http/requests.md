@@ -13,7 +13,7 @@ HTTP requests are stored in your Markdown Vault as plain text. Do not save real 
 
 ## Creating Requests
 
-Choose **New request** in the sidebar **+** menu or a collection/folder context menu. New requests are created in the selected folder, or without a folder when none applies. Give the request a descriptive name such as `List products`; naming it saves the name independently of its content. For shared API setup, start with a [collection](./collections).
+Choose **New request** in the sidebar **+** menu or a collection/folder context menu. New requests are created in the selected folder, or without a folder when none applies. Give the request a descriptive name such as `List products`; naming it saves the name independently of its content. To populate an open request quickly from a snippet, paste a `curl` command directly into the URL field or click the **Import cURL** button next to it—see [Importing cURL Commands](./importing#importing-curl-commands). For shared API setup, start with a [collection](./collections).
 
 Request context menus include actions for:
 
@@ -71,7 +71,7 @@ Select the payload format in **Body**. The editor keeps payload content in the r
 | **Form URL Encoded** | Add enabled key-value rows. Values are encoded as form fields; repeated keys are supported. |
 | **Multipart Form Data** | Add text or file rows, with names, descriptions, and enabled state. Choose each upload from your device. Let the client generate the multipart Content-Type boundary. |
 | **Binary** | Choose a local file to send as the entire payload, for APIs that expect raw bytes. |
-| **GraphQL** | Enter a query/mutation, JSON variables, and operation selection. See [GraphQL](./graphql). |
+| **GraphQL** | Enter a query/mutation, JSON variables, and operation selection, with on-demand schema introspection and autocomplete. See [GraphQL](./graphql). |
 
 <img class="screenshot" :src="withBase('/http-json-body.png')" alt="JSON order payload with HTTP 201 response">
 
@@ -148,7 +148,7 @@ Use **Assertions** to check responses and **Variables → Post-response** to ext
 
 Read status, time, size, body, headers, and test results after sending. Open request history to inspect previous retained sends. [Responses & History](./responses) explains truncation, snapshots, retention, and redaction; [Debugging](./debugging) covers actual network traffic and script logs.
 
-For GraphQL queries and mutations with JSON variables and operation selection, see [GraphQL](./graphql).
+For GraphQL queries and mutations with schema introspection, autocomplete, JSON variables, and operation selection, see [GraphQL](./graphql).
 
 <script setup>
 import { withBase } from 'vitepress'

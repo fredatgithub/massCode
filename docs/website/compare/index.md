@@ -23,15 +23,15 @@ This section helps you decide whether massCode fits your workflow, or whether an
 
 ## API clients
 
-Build HTTP and GraphQL workflows, exchange WebSocket messages, and share authentication and variables across requests in a collection. massCode includes response assertions, JavaScript tests, a desktop runner, history, and debugging tools alongside your snippets and notes.
+Build HTTP and GraphQL workflows, exchange WebSocket messages, and share authentication and variables across requests in a collection. massCode includes response assertions, JavaScript tests, a desktop runner, a standalone [CLI Runner](/documentation/http/cli) (`@masscode/cli`), history, and debugging tools alongside your snippets and notes.
 
 - [massCode vs Postman](/compare/postman) — local API testing inside a developer workspace vs a cloud-first API platform
-- [massCode vs Bruno](/compare/bruno) — integrated snippets, notes, and API testing vs a dedicated local-first client with CLI automation
-- [massCode vs Yaak](/compare/yaak) — free AGPL workspace with HTTP, GraphQL, and WebSocket vs commercial-licensed dedicated client with gRPC, SSE, and plugins
+- [massCode vs Bruno](/compare/bruno) — integrated snippets, notes, and API testing with declarative CLI runs vs a dedicated local-first client with native `.bru` files and scripted CLI automation
+- [massCode vs Yaak](/compare/yaak) — free AGPL workspace with HTTP, SSE, GraphQL, and WebSocket vs commercial-licensed dedicated client with gRPC, plugins, and encrypted Git YAML mirror
 
 ## Developer tools and math notebooks
 
-- [massCode vs DevToys](/compare/devtoys) — 19 everyday utilities inside a broader developer workspace vs a dedicated 30+ tool offline toolbox with CLI and extensions
+- [massCode vs DevToys](/compare/devtoys) — 26 everyday utilities inside a broader developer workspace vs a dedicated 30+ tool offline toolbox with CLI and extensions
 - [massCode vs Soulver](/compare/soulver) — free cross-platform Math Notebook inside a developer workspace vs Apple-only native prose calculator with Shortcuts and CLI
 
 ## Task managers
@@ -58,14 +58,14 @@ Build HTTP and GraphQL workflows, exchange WebSocket messages, and share authent
 - If you need a **native macOS-only** snippet app and stay on Apple devices, look at SnippetsLab.
 - If you need a **launcher with text expansion**, look at Raycast Snippets.
 - If you need **API mocks, monitors, or managed team governance**, look at Postman.
-- If you need a **dedicated local-first API client with CLI/CI automation**, look at Bruno.
+- If you need a **dedicated local-first API client with native `.bru` collections and scripted CLI automation**, look at Bruno.
 - If you need a **full-featured cross-device task manager** with reminders, recurring tasks, mobile apps, and AI assists, look at Todoist or TickTick.
 - If you want a **paid Apple-only task manager** with a polished native UI, look at Things 3.
 - If you only need a **free Apple-built-in task app**, Apple Reminders is already on your devices.
 - If you want a **general-purpose Markdown knowledge base** with mobile apps, official encrypted sync, and a massive plugin ecosystem, look at [Obsidian](/compare/obsidian).
 - If you want an **all-in-one document and infinite canvas workspace** with relational databases and real-time multiplayer, look at [AFFiNE](/compare/affine).
 - If your notes already live in **Obsidian** and you want tasks scattered through that vault, look at the [Obsidian Tasks plugin](/compare/obsidian-tasks).
-- If you need a **dedicated lightweight API client** with gRPC, SSE, plugins, and encrypted Git YAML mirror, look at [Yaak](/compare/yaak).
+- If you need a **dedicated lightweight API client** with gRPC, plugins, and encrypted Git YAML mirror, look at [Yaak](/compare/yaak).
 - If you need a **specialized offline developer utility box** with 30+ converters, testers, clipboard detection, and a CLI, look at [DevToys](/compare/devtoys).
 - If you live on **Apple devices** and want a native prose calculator with Apple Shortcuts, Quick Look, and live stocks/weather, look at [Soulver](/compare/soulver).
 - If you need a **free, open-source, cross-platform, local-first workspace** that goes beyond snippets — snippets, notes, tasks, HTTP requests, math, drawings, and dev tools in one app — that is where massCode fits.
@@ -76,7 +76,7 @@ Build HTTP and GraphQL workflows, exchange WebSocket messages, and share authent
 - Local-first [Markdown Vault](/documentation/storage) — your data stays as plain `.md` files on disk
 - Cross-platform: macOS, Windows, Linux
 - More than snippets: [Code](/documentation/code/library), [Notes](/documentation/notes/), [Tasks](/documentation/notes/tasks), [HTTP](/documentation/http/), [Math](/documentation/math/), [Drawings](/documentation/drawings/), [Tools](/documentation/tools/)
-- Built-in BYOK / local [AI Assistant](/documentation/ai) and local [MCP server](/documentation/mcp/) for Claude Code, Cursor, Codex, and VS Code Copilot (Code, Notes, and HTTP)
+- Built-in BYOK / local [AI Assistant](/documentation/ai) and local [MCP server](/documentation/mcp/) for Antigravity, Claude Code, Codex, Cursor, VS Code Copilot, and any other MCP-compatible client (Code, Notes, and HTTP)
 - Offline [semantic search](/documentation/search#search-by-meaning) powered by a local model (macOS Apple Silicon, Windows, Linux)
 - Built-in imports for VS Code, Raycast, SnippetsLab, GitHub Gists, and Obsidian, plus [API collections from OpenAPI, Postman, and Bruno](/documentation/http/importing)
 - Sync via any service you already trust — iCloud, Dropbox, Google Drive, Syncthing, or [Git](/documentation/sync)

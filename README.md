@@ -9,7 +9,7 @@
 </p>
 
 <p align="center">
-  Free, open-source, and stored locally as plain <code>.md</code> files you own — with a built-in local MCP server for Claude Code, Cursor, Codex, and VS Code Copilot.
+  Free, open-source, and stored locally as plain <code>.md</code> files you own — with a built-in local MCP server for Antigravity, Claude Code, Codex, Cursor, VS Code Copilot, and any other MCP-compatible client.
 </p>
 
 <p align="center">
@@ -61,21 +61,21 @@
 | --- | --- | --- |
 | Standalone snippet apps & Gists | **Code** | Multi-fragment snippets, Global Picker, 160+ languages, Prettier, JSON Visualizer, image export |
 | Lightweight dev docs & wikis | **Notes & Tasks** | Live Preview, `[[wiki-links]]`, Today/Upcoming tasks, graph, Mermaid |
-| Everyday API collections | **HTTP Client** | REST, GraphQL & WebSocket, envs, OS-keychain secrets, assertions, JS tests, Folder Runner |
+| Everyday API collections | **HTTP Client** | REST, GraphQL, SSE & WebSocket, envs, OS-keychain secrets, assertions, JS tests, Folder Runner |
 | Ad-hoc architecture sketches | **Drawings** | Built-in Excalidraw canvas embedded directly in notes |
-| Scratchpad math & converters | **Math & Dev Tools** | Natural-language calculations, live currencies/units, plus 19 offline encoders, generators & JSON Diff |
+| Scratchpad math & converters | **Math & Dev Tools** | Natural-language calculations, live currencies/units, plus 26 offline encoders, formatters, testers & diffs |
 | Copy-pasting context to AI | **MCP + BYOK AI** | Built-in local MCP server for coding agents + optional BYOK / local-model AI assistant |
 
 ---
 
 ## Local-First Workspace for AI Agents (MCP)
 
-Connect **Claude Code**, **Cursor**, **Codex**, or **VS Code Copilot** directly to your local massCode vault through the built-in MCP server. Your coding agent gets shared local context across every repository without moving your workspace to a cloud service:
+Connect **Antigravity**, **Claude Code**, **Codex**, **Cursor**, **VS Code Copilot**, or any other MCP-compatible client directly to your local massCode vault through the built-in MCP server. Your coding agent gets shared local context across every repository without moving your workspace to a cloud service:
 
 - **Shared local memory across repos** — search and read snippets, Markdown notes, and their `[[wiki-links]]` directly from your agent session.
 - **Live API toolbox** — create, preview, and run saved HTTP requests with your active environment and execution history, while secret values and cookies stay stored separately from the synced vault.
 - **Capture & organize safely** — save solutions back into folders with tags, protect updates with revision checks, keep modifications opt-in, and rely on Trash instead of permanent deletion.
-- **100% local-first** — the MCP server listens only on `127.0.0.1` (`4321` by default) with Bearer token auth, while snippets, notes, and saved requests stay plain `.md` files on disk (Git / iCloud / Syncthing friendly).
+- **100% local-first** — the MCP server listens only on `127.0.0.1` (`4321` by default) with Bearer token auth, while snippets, notes, and saved requests stay plain `.md` files on disk (Git / iCloud / Syncthing friendly). For `stdio` MCP clients and registries (Antigravity, Claude Desktop, Codex, Cursor, VS Code Copilot, and others), use the `@masscode/mcp-bridge` package (`npx -y @masscode/mcp-bridge`).
 
 See [MCP Quickstart](https://masscode.io/documentation/mcp/) · [MCP Workflows](https://masscode.io/documentation/mcp/workflows.html) · [MCP Reference](https://masscode.io/documentation/mcp/reference.html).
 
@@ -111,7 +111,7 @@ Write longer markdown documents right next to your snippets: project docs, draft
 
 Build and test API workflows alongside your code snippets and project notes without creating an account.
 
-- Send HTTP and GraphQL requests and exchange WebSocket messages
+- Send HTTP and GraphQL requests (with schema introspection), stream Server-Sent Events (SSE), and exchange WebSocket messages
 - Organize collections and nested folders with inherited auth, headers, variables, checks, and scripts
 - Switch environments, protect tokens with OS-keychain secret variables outside the vault, and pass response values via Session variables
 - Check responses with assertions and JavaScript tests, then run collections or folders in sequence
@@ -141,12 +141,12 @@ Sketch diagrams, wireframes, and whiteboard ideas on an [Excalidraw](https://exc
 
 ### Developer Tools
 
-Built-in offline utilities (19 tools across 5 categories) for the small tasks that usually send you to a browser tab:
+Built-in offline utilities (26 tools across 5 categories) for the small tasks that usually send you to a browser tab:
 
-- **Compare:** JSON Diff
-- **Converters:** Case Converter, Text ⇄ Unicode, Text ⇄ ASCII Binary, Line Break Normalizer, Base64, JSON ⇄ TOML/XML/YAML, Color Converter
-- **Crypto & Security:** Hash Generator, HMAC Generator, Password Generator, UUID Generator
-- **Web:** URL Parser, URL Encoder/Decoder, Slugify
+- **Compare:** JSON Diff, Text Diff
+- **Converters:** Case Converter, Text ⇄ Unicode, Text ⇄ ASCII Binary, Line Break Normalizer, Base64, JSON ⇄ TOML/XML/YAML, JSON Formatter, Timestamp Converter, Color Converter, Cron Expression Parser
+- **Crypto & Security:** Hash Generator, HMAC Generator, Password Generator, UUID Generator, JWT Decoder
+- **Web:** URL Parser, URL Encoder/Decoder, Slugify, HTML Entities, RegEx Tester
 - **Generators:** JSON Generator, Lorem Ipsum
 
 ### Command Palette & Search

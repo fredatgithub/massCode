@@ -1171,4 +1171,95 @@ describe('http requests storage', () => {
         .map(request => request.id),
     ).toEqual([nameMatch.id])
   })
+
+  it('persists oauth2 config in markdown frontmatter and strips unknown token fields on parse', () => {
+    const storage = createHttpRequestsStorage()
+    const created = storage.createRequest({
+      name: 'OAuth2 Endpoint',
+      method: 'GET',
+      url: 'https://api.example.com/me',
+    })
+
+    storage.updateRequest(created.id, {
+      auth: {
+        type: 'oauth2',
+        oauth2: {
+          grantType: 'authorization_code_pkce',
+          authUrl: 'https://auth.example.com/authorize',
+          tokenUrl: 'https://auth.example.com/token',
+          clientId: 'client-id',
+          scope: 'read write',
+          redirectUri: 'masscode://oauth/callback',
+          clientAuth: 'header',
+          headerPrefix: 'Token',
+          tokenVariable: 'custom_oauth_token',
+        },
+      },
+    })
+    flushPendingStateWrites()
+
+    const root = getHttpPaths(tempVaultPath).httpRoot
+    const saved = storage.getRequestById(created.id)!
+    const filePath = path.join(root, saved.filePath)
+    const raw = fs.readFileSync(filePath, 'utf8')
+    expect(raw).not.toContain('access_token')
+
+    fs.writeFileSync(
+      filePath,
+      raw.replace(
+        'tokenVariable: custom_oauth_token',
+        'tokenVariable: custom_oauth_token\n    accessToken: leaked-token\n    refreshToken: leaked-refresh',
+      ),
+      'utf8',
+    )
+    resetHttpRuntimeCache()
+
+    const reloaded = createHttpRequestsStorage().getRequestById(created.id)!
+    expect(reloaded.auth).toEqual({
+      type: 'oauth2',
+      oauth2: {
+        grantType: 'authorization_code_pkce',
+        authUrl: 'https://auth.example.com/authorize',
+        tokenUrl: 'https://auth.example.com/token',
+        clientId: 'client-id',
+        scope: 'read write',
+        redirectUri: 'masscode://oauth/callback',
+        clientAuth: 'header',
+        headerPrefix: 'Token',
+        tokenVariable: 'custom_oauth_token',
+      },
+    })
+  })
+
+  it('persists awsSigV4 config in markdown frontmatter and reloads it', () => {
+    const storage = createHttpRequestsStorage()
+    const created = storage.createRequest({
+      name: 'AWS S3 GetObject',
+      method: 'GET',
+      url: 'https://s3.us-east-1.amazonaws.com/bucket/key',
+    })
+
+    const awsSigV4 = {
+      accessKeyId: '{{AWS_ACCESS_KEY_ID}}',
+      secretAccessKey: '{{AWS_SECRET_ACCESS_KEY}}',
+      region: 'us-east-1',
+      service: 's3',
+      sessionToken: '{{AWS_SESSION_TOKEN}}',
+    }
+
+    storage.updateRequest(created.id, {
+      auth: {
+        type: 'awssigv4',
+        awsSigV4,
+      },
+    })
+    flushPendingStateWrites()
+    resetHttpRuntimeCache()
+
+    const reloaded = createHttpRequestsStorage().getRequestById(created.id)!
+    expect(reloaded.auth).toEqual({
+      type: 'awssigv4',
+      awsSigV4,
+    })
+  })
 })

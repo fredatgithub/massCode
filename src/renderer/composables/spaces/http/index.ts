@@ -7,7 +7,17 @@ export { useHttpEnvironmentSecrets } from './useHttpEnvironmentSecrets'
 export { useHttpExecute } from './useHttpExecute'
 export { useHttpFolderDragDrop } from './useHttpFolderDragDrop'
 export { useHttpFolders } from './useHttpFolders'
+export {
+  resetHttpGraphqlSchemas,
+  useHttpGraphqlSchema,
+} from './useHttpGraphqlSchema'
 export { useHttpHistory } from './useHttpHistory'
+export {
+  clearHttpOAuth2Error,
+  formatHttpOAuth2Error,
+  resetHttpOAuth2State,
+  useHttpOAuth2,
+} from './useHttpOAuth2'
 export type {
   HttpRequest,
   HttpRequestDraft,

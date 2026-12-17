@@ -92,6 +92,32 @@ export function createShowcaseServer() {
           return
         }
       }
+      const p = url.pathname.replace(/^\/v1/, '')
+      if (p === '/oauth/token' && req.method === 'POST') {
+        let params = {}
+        try {
+          params = text.trim().startsWith('{')
+            ? JSON.parse(text)
+            : Object.fromEntries(new URLSearchParams(text))
+        }
+        catch {
+          send(400, { error: 'invalid_request', error_description: 'Malformed token request body.' })
+          return
+        }
+        const grantType = typeof params.grant_type === 'string' ? params.grant_type : 'client_credentials'
+        if (grantType !== 'client_credentials' && grantType !== 'refresh_token' && grantType !== 'authorization_code') {
+          send(400, { error: 'unsupported_grant_type', error_description: 'Unsupported grant_type for demo OAuth 2.0 endpoint.' })
+          return
+        }
+        send(200, {
+          access_token: 'demo-commerce-token',
+          token_type: 'Bearer',
+          expires_in: 3600,
+          refresh_token: 'demo-commerce-refresh-token',
+          scope: typeof params.scope === 'string' && params.scope.trim() ? params.scope.trim() : 'catalog:read orders:write',
+        })
+        return
+      }
       let body
       try {
         body = text ? JSON.parse(text) : {}
@@ -100,7 +126,6 @@ export function createShowcaseServer() {
         send(400, { error: 'invalid_json', message: 'Request body must be JSON.' })
         return
       }
-      const p = url.pathname.replace(/^\/v1/, '')
       if (p === '/health') {
         send(200, {
           status: 'healthy',
@@ -135,6 +160,44 @@ export function createShowcaseServer() {
           token: 'demo-commerce-token',
           expiresIn: 3600,
           user: { id: 'usr_demo', name: 'Alex Morgan', role: 'developer' },
+        })
+        return
+      }
+      if (p === '/storage/exports' && req.method === 'GET') {
+        const authHeader = String(req.headers.authorization ?? '')
+        const amzDate = String(req.headers['x-amz-date'] ?? '')
+        const match = authHeader.match(
+          /^AWS4-HMAC-SHA256 Credential=([^/]+)\/\d{8}\/([^/]+)\/([^/]+)\/aws4_request, SignedHeaders=([^,]+), Signature=[a-f0-9]+$/,
+        )
+        if (!match || !amzDate) {
+          send(401, {
+            error: 'invalid_signature',
+            message: 'Sign the request with AWS Signature v4.',
+          })
+          return
+        }
+        const [, accessKeyId, region, service, signedHeaders] = match
+        send(200, {
+          bucket: 'northstar-exports',
+          region,
+          service,
+          auth: {
+            scheme: 'AWS4-HMAC-SHA256',
+            accessKeyId,
+            signedHeaders: signedHeaders.split(';'),
+          },
+          objects: [
+            {
+              key: 'exports/2026/orders-2026-12-16.csv',
+              sizeBytes: 48210,
+              lastModified: '2026-12-16T08:00:00Z',
+            },
+            {
+              key: 'exports/2026/catalog-snapshot.json',
+              sizeBytes: 19456,
+              lastModified: '2026-12-16T06:30:00Z',
+            },
+          ],
         })
         return
       }

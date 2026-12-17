@@ -41,20 +41,20 @@ Already using another client? Start with [Moving from Postman or Bruno](./import
 | --- | --- |
 | [Collection and folders](./collections) | Group requests and share headers, authentication, variables, scripts, and checks. Selecting a collection or folder opens its own editor. |
 | [Request](./requests) | Edit a method, URL, parameters, payload, and request-specific behavior; send the draft or save it for reuse. |
-| [Authorization](./authorization) | Choose inherited auth, Bearer, Basic, or an API key. |
+| [Authorization](./authorization) | Choose inherited auth, Bearer, Basic, API key, OAuth 2.0 (Client Credentials & PKCE), or AWS Signature v4. |
 | [Environment and Session](./environments) | Select server-specific values, keep secrets locally, and pass temporary values between requests. |
-| [Response and history](./responses) | Read current results and inspect saved snapshots of earlier sends. |
+| [Response and history](./responses) | Read current results, stream Server-Sent Events (SSE), and inspect saved snapshots of earlier sends. |
 | [Tests and extraction](./tests) | Check response values and capture data for the next request without code. |
 | [Scripts](./scripts) | Compute variables and write synchronous JavaScript tests with the `mc` API. |
 | [Folder Runner](./runner) | Execute a saved collection or folder sequentially with isolated temporary variables. |
-| [GraphQL](./graphql) / [WebSocket](./websocket) | Send GraphQL queries and mutations, or exchange WebSocket messages. |
+| [GraphQL](./graphql) / [WebSocket](./websocket) | Send GraphQL queries and mutations with schema introspection and autocomplete, or exchange WebSocket messages. |
 | [Settings](./settings) / [Debugging](./debugging) | Control transport behavior, inspect traffic, manage cookies, and use the terminal. |
 
 ## Find your way around
 
 The sidebar has collapsible **Collections**, **Environments**, and **Trash** sections. Use search at the top to find items and the star button to filter favorite requests. In Collections, expand the tree to open a request or select the collection/folder itself to edit its shared configuration. The editor shows the selected item's tabs; request previews and responses occupy the lower panel. The editor header has controls to show/hide the primary sidebar, lower panel, and secondary sidebar containing the Variables inspector or AI chat. Use **View → Primary Side Bar** (<kbd>Cmd+B</kbd> / <kbd>Ctrl+B</kbd>) and **View → Secondary Side Bar** (<kbd>Cmd+Option+B</kbd> / <kbd>Ctrl+Alt+B</kbd>) to toggle the sidebars. Console and Terminal are available in the debugging dock.
 
-The HTTP command palette actions can create a request, collection, folder, or WebSocket request; import collections; and open environments, settings, Console, Terminal, Cookies, or the runner when applicable.
+The HTTP command palette actions can create a request, collection, folder, or WebSocket request; import collections or cURL commands; and open environments, settings, Console, Terminal, Cookies, or the runner when applicable.
 
 ## Folders
 

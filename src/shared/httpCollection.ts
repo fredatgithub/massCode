@@ -1,5 +1,10 @@
+import type { HttpAwsSigV4Config, HttpOAuth2Config } from '../main/types/http'
 import type { HttpRuntime } from './httpRuntime'
 import { z } from 'zod'
+import {
+  httpAwsSigV4ConfigSchema,
+  httpOAuth2ConfigSchema,
+} from './httpAuth'
 import { emptyHttpRuntime, httpRuntimeSchema } from './httpRuntime'
 
 const entry = z.object({
@@ -38,13 +43,23 @@ export const httpCollectionSchema = z
         })
       }),
     auth: z.object({
-      type: z.enum(['none', 'inherit', 'bearer', 'basic', 'apikey']),
+      type: z.enum([
+        'none',
+        'inherit',
+        'bearer',
+        'basic',
+        'apikey',
+        'oauth2',
+        'awssigv4',
+      ]),
       key: z.string().optional(),
       value: z.string().optional(),
       in: z.enum(['header', 'query']).optional(),
       token: z.string().optional(),
       username: z.string().optional(),
       password: z.string().optional(),
+      oauth2: httpOAuth2ConfigSchema.optional(),
+      awsSigV4: httpAwsSigV4ConfigSchema.optional(),
     }),
     runtime: httpRuntimeSchema,
   })
@@ -150,10 +165,19 @@ interface RequestSettings {
     description?: string
   }[]
   auth: {
-    type: 'none' | 'inherit' | 'basic' | 'bearer' | 'apikey'
+    type:
+      | 'none'
+      | 'inherit'
+      | 'basic'
+      | 'bearer'
+      | 'apikey'
+      | 'oauth2'
+      | 'awssigv4'
     token?: string
     username?: string
     password?: string
+    oauth2?: HttpOAuth2Config
+    awsSigV4?: HttpAwsSigV4Config
   }
 }
 export function applyHttpCollection<T extends RequestSettings>(
@@ -187,12 +211,30 @@ export function applyHttpCollection<T extends RequestSettings>(
     headers: [...headers.values()],
     auth:
       request.auth.type === 'inherit'
-        ? {
-            ...(config?.auth && config.auth.type !== 'inherit'
-              ? config.auth
-              : { type: 'none' as const }),
-          }
-        : { ...request.auth },
+        ? (() => {
+            const inherited
+              = config?.auth && config.auth.type !== 'inherit'
+                ? config.auth
+                : { type: 'none' as const }
+            return {
+              ...inherited,
+              ...('oauth2' in inherited && inherited.oauth2
+                ? { oauth2: { ...inherited.oauth2 } }
+                : {}),
+              ...('awsSigV4' in inherited && inherited.awsSigV4
+                ? { awsSigV4: { ...inherited.awsSigV4 } }
+                : {}),
+            }
+          })()
+        : {
+            ...request.auth,
+            ...(request.auth.oauth2
+              ? { oauth2: { ...request.auth.oauth2 } }
+              : {}),
+            ...(request.auth.awsSigV4
+              ? { awsSigV4: { ...request.auth.awsSigV4 } }
+              : {}),
+          },
   }
 }
 export function mergeHttpCollectionRuntime(

@@ -431,3 +431,84 @@ it('waits for actual connection and closure before dependent actions continue', 
   await waitForWebSocket(1, request.connectionId, 'closed')
   expect(readWebSocket(1, request.connectionId, 0).state).toBe('closed')
 })
+
+it('sends OAuth 2.0 session token with custom headerPrefix in WebSocket handshake', async () => {
+  const session = getHttpSession(mocks.vault, mocks.envId)
+  commitHttpSession(
+    session.generation,
+    new Map([['ws_oauth_token', 'ws-session-oauth-token']]),
+  )
+  let handshakeAuth = ''
+  server.once('connection', (_socket, req) => {
+    handshakeAuth = req.headers.authorization ?? ''
+  })
+  const request = {
+    ...input(),
+    auth: {
+      type: 'oauth2' as const,
+      oauth2: {
+        grantType: 'client_credentials' as const,
+        tokenUrl: 'https://auth.example.com/token',
+        headerPrefix: 'Token',
+        tokenVariable: 'ws_oauth_token',
+      },
+    },
+  }
+  connectWebSocket(1, request)
+  await waitFor(request.connectionId, view => view.state === 'open')
+  expect(handshakeAuth).toBe('Token ws-session-oauth-token')
+  disconnectWebSocket(1, request.connectionId)
+})
+
+it('signs WebSocket handshake headers with AWS SigV4 and redacts secretAccessKey in AI view', async () => {
+  let handshakeHeaders: Record<string, string | string[] | undefined> = {}
+  server.once('connection', (_socket, req) => {
+    handshakeHeaders = req.headers
+  })
+  const request = {
+    ...input(),
+    auth: {
+      type: 'awssigv4' as const,
+      awsSigV4: {
+        accessKeyId: 'AKIA-WS',
+        secretAccessKey: 'ws-aws-secret-key',
+        region: 'us-east-1',
+        service: 'execute-api',
+        sessionToken: 'ws-aws-sts-token',
+      },
+    },
+  }
+  connectWebSocket(1, request)
+  await waitFor(request.connectionId, view => view.state === 'open')
+  expect(String(handshakeHeaders.authorization)).toMatch(
+    /^AWS4-HMAC-SHA256 Credential=AKIA-WS\/\d{8}\/us-east-1\/execute-api\/aws4_request, SignedHeaders=/,
+  )
+  expect(handshakeHeaders['x-amz-date']).toMatch(/^\d{8}T\d{6}Z$/)
+  expect(handshakeHeaders['x-amz-security-token']).toBe('ws-aws-sts-token')
+  expect(handshakeHeaders['x-amz-content-sha256']).toBeUndefined()
+
+  for (const socket of server.clients)
+    socket.send('ws-aws-secret-key ws-aws-sts-token')
+  await waitFor(request.connectionId, view => view.messages.length > 0)
+  const safe = JSON.stringify(readWebSocketForAi(1, request.connectionId, 0))
+  expect(safe).not.toContain('ws-aws-secret-key')
+  expect(safe).not.toContain('ws-aws-sts-token')
+  disconnectWebSocket(1, request.connectionId)
+})
+
+it('throws HTTP_AWS_SIGV4_CONFIG_REQUIRED on WebSocket connect when AWS SigV4 config is incomplete', () => {
+  expect(() =>
+    connectWebSocket(1, {
+      ...input(),
+      auth: {
+        type: 'awssigv4',
+        awsSigV4: {
+          accessKeyId: 'AKIA-WS',
+          secretAccessKey: '',
+          region: 'us-east-1',
+          service: 'execute-api',
+        },
+      },
+    }),
+  ).toThrow('HTTP_AWS_SIGV4_CONFIG_REQUIRED')
+})

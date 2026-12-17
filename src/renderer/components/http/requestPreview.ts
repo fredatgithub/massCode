@@ -2,7 +2,13 @@ import type { HttpRequestDraft } from '@/composables'
 import type { HarRequest } from 'httpsnippet'
 import type { HttpAuth, HttpHeaderEntry } from '~/main/types/http'
 import type { HttpCollectionConfig } from '~/shared/httpCollection'
-import { applyHttpApiKey } from '~/shared/httpAuth'
+import {
+  applyHttpApiKey,
+  DEFAULT_OAUTH2_HEADER_PREFIX,
+  normalizeHttpAwsSigV4Config,
+  normalizeHttpOAuth2Config,
+  normalizeOAuth2TokenVariable,
+} from '~/shared/httpAuth'
 import {
   applyHttpCollection,
   collectionVariables,
@@ -147,6 +153,12 @@ function authHeaders(auth: HttpAuth): HttpHeaderEntry[] {
     return [{ key: 'Authorization', value: `Bearer ${auth.token}` }]
   }
 
+  if (auth.type === 'oauth2' && auth.token) {
+    const prefix
+      = auth.oauth2?.headerPrefix?.trim() || DEFAULT_OAUTH2_HEADER_PREFIX
+    return [{ key: 'Authorization', value: `${prefix} ${auth.token}` }]
+  }
+
   if (auth.type === 'basic' && auth.username !== undefined) {
     return [
       {
@@ -155,6 +167,25 @@ function authHeaders(auth: HttpAuth): HttpHeaderEntry[] {
           auth.username,
           auth.password ?? '',
         )}`,
+      },
+    ]
+  }
+
+  if (auth.type === 'awssigv4') {
+    const normalized = normalizeHttpAwsSigV4Config(auth.awsSigV4)
+    const accessKeyId = normalized.accessKeyId.trim() || '<access-key>'
+    const region = normalized.region.trim() || '<region>'
+    const service = normalized.service.trim() || '<service>'
+    const sessionToken = normalized.sessionToken?.trim()
+    return [
+      { key: 'X-Amz-Date', value: '<computed-at-send>' },
+      { key: 'X-Amz-Content-Sha256', value: '<computed-at-send>' },
+      ...(sessionToken
+        ? [{ key: 'X-Amz-Security-Token', value: sessionToken }]
+        : []),
+      {
+        key: 'Authorization',
+        value: `AWS4-HMAC-SHA256 Credential=${accessKeyId}/<date>/${region}/${service}/aws4_request, SignedHeaders=<computed-at-send>, Signature=<computed-at-send>`,
       },
     ]
   }
@@ -170,13 +201,28 @@ function getPreviewHeaders(
   draft: HttpRequestDraft,
   automaticCookie?: string,
 ): HttpHeaderEntry[] {
-  const generatedAuth = authHeaders(draft.auth)
+  const hasManualContentSha256
+    = draft.auth.type === 'awssigv4'
+      && draft.headers.some(
+        entry =>
+          entry.enabled !== false
+          && entry.key.toLowerCase() === 'x-amz-content-sha256'
+          && entry.value.trim().length > 0,
+      )
+  const generatedAuth = authHeaders(draft.auth).filter(
+    header =>
+      !hasManualContentSha256
+      || header.key.toLowerCase() !== 'x-amz-content-sha256',
+  )
+  const generatedKeys = new Set(
+    generatedAuth.map(header => header.key.toLowerCase()),
+  )
   const headers = [
     ...draft.headers.filter(
       entry =>
         entry.enabled !== false
         && entry.key
-        && (!generatedAuth.length || entry.key.toLowerCase() !== 'authorization'),
+        && !generatedKeys.has(entry.key.toLowerCase()),
     ),
     ...generatedAuth,
   ]
@@ -243,6 +289,56 @@ function interpolateAuth(
   auth: HttpAuth,
   variables: Record<string, string>,
 ): HttpAuth {
+  if (auth.type === 'oauth2') {
+    const normalized = normalizeHttpOAuth2Config(auth.oauth2)
+    const headerPrefix
+      = normalized.headerPrefix !== undefined
+        ? interpolateHttpVariables(normalized.headerPrefix, variables)
+        : normalized.headerPrefix
+    const tokenVariableRaw
+      = normalized.tokenVariable !== undefined
+        ? interpolateHttpVariables(normalized.tokenVariable, variables)
+        : normalized.tokenVariable
+    const tokenVar = normalizeOAuth2TokenVariable(tokenVariableRaw)
+    const resolvedToken = Object.prototype.hasOwnProperty.call(variables, tokenVar)
+      ? variables[tokenVar]
+      : `{{${tokenVar}}}`
+    return {
+      ...auth,
+      oauth2: {
+        ...normalized,
+        headerPrefix,
+        tokenVariable: tokenVariableRaw,
+      },
+      token: resolvedToken,
+    }
+  }
+  if (auth.type === 'awssigv4') {
+    const normalized = normalizeHttpAwsSigV4Config(auth.awsSigV4)
+    return {
+      ...auth,
+      awsSigV4: {
+        accessKeyId: interpolateHttpVariables(
+          normalized.accessKeyId,
+          variables,
+        ),
+        secretAccessKey: interpolateHttpVariables(
+          normalized.secretAccessKey,
+          variables,
+        ),
+        region: interpolateHttpVariables(normalized.region, variables),
+        service: interpolateHttpVariables(normalized.service, variables),
+        ...(normalized.sessionToken !== undefined
+          ? {
+              sessionToken: interpolateHttpVariables(
+                normalized.sessionToken,
+                variables,
+              ),
+            }
+          : {}),
+      },
+    }
+  }
   return {
     ...auth,
     token:
@@ -311,7 +407,9 @@ function interpolateDraft(
     }
   }
   if (!variables || Object.keys(variables).length === 0) {
-    return draft
+    return draft.auth.type === 'oauth2' || draft.auth.type === 'awssigv4'
+      ? { ...draft, auth: interpolateAuth(draft.auth, {}) }
+      : draft
   }
 
   return {

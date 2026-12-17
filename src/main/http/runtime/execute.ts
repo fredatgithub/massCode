@@ -1,32 +1,27 @@
-import type { IncomingHttpHeaders } from 'node:http'
 import type { Dispatcher } from 'undici'
 import type { HttpHistorySnapshot } from '../../../shared/httpHistory'
 import type { HttpScriptResult } from '../../../shared/httpScripts'
 import type {
-  HttpAuth,
-  HttpBodyType,
+  HttpSseEvent,
+  HttpSseResult,
+  HttpSseStreamUpdate,
+} from '../../../shared/httpSse'
+import type {
   HttpExecutePayload,
-  HttpExecuteRequest,
   HttpExecuteResult,
-  HttpFormDataEntry,
   HttpHeaderEntry,
   HttpMethod,
-  HttpQueryEntry,
-  HttpResponseBodyKind,
 } from '../../types/http'
 import type { ResolvedHttpCollection } from '../collection'
 import { Buffer } from 'node:buffer'
 import { randomUUID } from 'node:crypto'
-import { readFileSync } from 'node:fs'
 import { basename } from 'node:path'
 import { redactAiHttp } from '../../../shared/aiHttp'
-import { applyHttpApiKey } from '../../../shared/httpAuth'
 import {
   applyHttpCollection,
   collectionVariables,
   mergeHttpCollectionRuntime,
 } from '../../../shared/httpCollection'
-import { buildHttpFormBody } from '../../../shared/httpForm'
 import {
   buildGraphqlBody,
   graphqlResponseState,
@@ -36,10 +31,14 @@ import {
   httpRuntimeSchema,
 } from '../../../shared/httpRuntime'
 import { hasHttpScripts } from '../../../shared/httpScripts'
+import {
+  appendBoundedSseEvents,
+  HTTP_SSE_MAX_EVENTS,
+  SseStreamParser,
+} from '../../../shared/httpSse'
 import { resolveHttpTransport } from '../../../shared/httpTransport'
 import {
   HTTP_SECRET_MASK,
-  interpolateHttpVariables,
   maskHttpSecretVariables,
 } from '../../../shared/httpVariables'
 import { useHttpStorage } from '../../storage'
@@ -53,7 +52,26 @@ import { createHistorySnapshot } from '../historySnapshot'
 import { executeScript } from '../scripts/execute'
 import { scriptsTrusted } from '../scripts/trust'
 import { getEnvironmentSecrets } from '../secrets'
+import { collectAwsSigV4Secrets, signAwsSigV4 } from './awsSigV4'
 import { evaluateHttpRuntime } from './evaluate'
+import {
+  collectOAuth2Secrets,
+  resolveOAuth2TokenForExecution,
+} from './oauth2'
+import {
+  applyAuth,
+  buildBody,
+  buildUrl,
+  detectBodyKind,
+  formatHttpRequestError,
+  getContentType,
+  interpolate,
+  interpolateRequest,
+  maskSecretValues,
+  readBodyCapped,
+  toHeaderEntries,
+  toHeadersObject,
+} from './requestBuilder'
 import {
   commitHttpSession,
   getHttpSession,
@@ -62,396 +80,152 @@ import {
 import { getHttpDispatcher, requestWithRedirects } from './transport'
 import { variableScopeLimit } from './variables'
 
-export function interpolate(
-  template: string,
-  variables: Record<string, string>,
-): string {
-  return interpolateHttpVariables(template, variables)
+export {
+  applyAuth,
+  buildBody,
+  buildUrl,
+  formatHttpRequestError,
+  interpolate,
+  interpolateRequest,
+  maskSecretValues,
+  readBodyCapped,
+  toHeadersObject,
 }
 
-function interpolateAuth(
-  auth: HttpAuth,
-  variables: Record<string, string>,
-): HttpAuth {
-  return {
-    ...auth,
-    token:
-      auth.token !== undefined
-        ? interpolate(auth.token, variables)
-        : auth.token,
-    username:
-      auth.username !== undefined
-        ? interpolate(auth.username, variables)
-        : auth.username,
-    password:
-      auth.password !== undefined
-        ? interpolate(auth.password, variables)
-        : auth.password,
-  }
-}
-
-function interpolateRequest(
-  request: HttpExecuteRequest,
-  variables: Record<string, string>,
-): HttpExecuteRequest {
-  request = applyHttpApiKey(request, variables)
-  return {
-    method: request.method,
-    url: interpolate(request.url, variables),
-    headers: request.headers.map(h => ({
-      ...h,
-      value: interpolate(h.value, variables),
-    })),
-    query: request.query.map(q => ({
-      ...q,
-      value: interpolate(q.value, variables),
-    })),
-    bodyType: request.bodyType,
-    body:
-      request.bodyType === 'form-urlencoded'
-        ? buildHttpFormBody(request.body, request.formData, variables)
-        : request.body !== null
-          && request.bodyType !== 'graphql'
-          && request.bodyType !== 'binary'
-          ? interpolate(request.body, variables)
-          : request.body,
-    formData: request.formData
-      .filter(entry => entry.enabled !== false)
-      .map(entry => ({
-        ...entry,
-        key: interpolate(entry.key, variables),
-        type: entry.type,
-        value:
-          entry.type === 'text'
-            ? interpolate(entry.value, variables)
-            : entry.value,
-      })),
-    auth: interpolateAuth(request.auth, variables),
-  }
-}
-
-export function applyAuth(
-  auth: HttpAuth,
-  headers: HttpHeaderEntry[],
-): HttpHeaderEntry[] {
-  if (auth.type === 'bearer' && auth.token) {
-    return [
-      ...headers.filter(
-        header => header.key.toLowerCase() !== 'authorization',
-      ),
-      { key: 'Authorization', value: `Bearer ${auth.token}` },
-    ]
-  }
-
-  if (auth.type === 'basic' && auth.username !== undefined) {
-    const credentials = Buffer.from(
-      `${auth.username}:${auth.password ?? ''}`,
-    ).toString('base64')
-    return [
-      ...headers.filter(
-        header => header.key.toLowerCase() !== 'authorization',
-      ),
-      { key: 'Authorization', value: `Basic ${credentials}` },
-    ]
-  }
-
-  return headers
-}
-
-function buildUrl(
-  rawUrl: string,
-  query: HttpQueryEntry[],
-  encode = true,
-): string {
-  if (!encode) {
-    const base = rawUrl.split('#')[0]
-    const result = query.length
-      ? base.split('?')[0]
-      + (query.some(entry => entry.enabled !== false && entry.key)
-        ? `?${query
-          .filter(entry => entry.enabled !== false && entry.key)
-          .map(entry => `${entry.key}=${entry.value}`)
-          .join('&')}`
-        : '')
-      : base
-    const parsed = new URL(result)
-    const rawPath = result.replace(/^https?:\/\/[^/?#]+/i, '') || '/'
-    if (
-      /[^\x21-\x7E]/.test(result)
-      || parsed.pathname + parsed.search
-      !== (rawPath.startsWith('?') ? `/${rawPath}` : rawPath)
-    ) {
-      throw new Error('HTTP_URL_ENCODING_REQUIRED')
-    }
-    return result
-  }
-  const url = new URL(rawUrl)
-  if (query.length > 0) {
-    url.search = ''
-  }
-
-  for (const entry of query) {
-    if (entry.enabled === false)
-      continue
-    if (entry.key) {
-      url.searchParams.append(entry.key, entry.value)
-    }
-  }
-  return url.toString()
-}
-
-function toHeadersObject(entries: HttpHeaderEntry[]): Record<string, string> {
-  const obj: Record<string, string> = {}
-  for (const entry of entries) {
-    if (entry.enabled === false)
-      continue
-    if (entry.key) {
-      obj[entry.key] = entry.value
-    }
-  }
-  return obj
-}
-
-interface BuiltBody {
-  body: Dispatcher.DispatchOptions['body'] | FormData
-  contentType?: string
-}
-
-function readBodyFile(path: string) {
-  try {
-    return readFileSync(path)
-  }
-  catch {
-    throw new Error('HTTP_BODY_FILE_UNAVAILABLE')
-  }
-}
-
-export function buildBody(
-  bodyType: HttpBodyType,
-  body: string | null,
-  formData: HttpFormDataEntry[],
-): BuiltBody {
-  switch (bodyType) {
-    case 'binary':
-      return {
-        body: readBodyFile(body ?? ''),
-        contentType: 'application/octet-stream',
-      }
-    case 'none':
-      return { body: undefined }
-    case 'graphql':
-      return { body: body ?? '', contentType: 'application/json' }
-    case 'json':
-      return { body: body ?? '', contentType: 'application/json' }
-    case 'text':
-      return { body: body ?? '', contentType: 'text/plain' }
-    case 'form-urlencoded':
-      return {
-        body: buildHttpFormBody(body, formData),
-        contentType: 'application/x-www-form-urlencoded',
-      }
-    case 'multipart': {
-      const fd = new FormData()
-      for (const entry of formData) {
-        if (!entry.key || entry.enabled === false)
-          continue
-        if (entry.type === 'file' && entry.value) {
-          const buffer = readBodyFile(entry.value)
-          const blob = new Blob([buffer])
-          fd.append(entry.key, blob, basename(entry.value))
-        }
-        else {
-          fd.append(entry.key, entry.value ?? '')
-        }
-      }
-      return { body: fd }
-    }
-  }
-}
-
-function detectBodyKind(contentType: string | undefined): HttpResponseBodyKind {
-  const ct = (contentType ?? '').toLowerCase()
-  if (ct.includes('json'))
-    return 'json'
-  if (
-    ct.startsWith('text/')
-    || ct.includes('xml')
-    || ct.includes('javascript')
-    || ct.includes('html')
-    || ct.includes('x-www-form-urlencoded')
-  ) {
-    return 'text'
-  }
-  return 'binary'
-}
-
-function toHeaderEntries(headers: IncomingHttpHeaders): HttpHeaderEntry[] {
-  const entries: HttpHeaderEntry[] = []
-  for (const [key, value] of Object.entries(headers)) {
-    if (value === undefined)
-      continue
-    if (Array.isArray(value)) {
-      for (const v of value) {
-        entries.push({ key, value: v })
-      }
-    }
-    else {
-      entries.push({ key, value })
-    }
-  }
-  return entries
-}
-
-function getContentType(headers: IncomingHttpHeaders): string | undefined {
-  const value = headers['content-type']
-  if (Array.isArray(value))
-    return value[0]
-  return value
-}
-
-function asRecord(value: unknown): Record<string, unknown> | null {
-  return value !== null && typeof value === 'object'
-    ? (value as Record<string, unknown>)
-    : null
-}
-
-function stringValue(value: unknown): string | undefined {
-  return typeof value === 'string' && value.length > 0 ? value : undefined
-}
-
-function numberValue(value: unknown): number | undefined {
-  return typeof value === 'number' && Number.isFinite(value)
-    ? value
-    : undefined
-}
-
-function getNestedCause(error: unknown): Record<string, unknown> | null {
-  return asRecord(asRecord(error)?.cause)
-}
-
-function collectErrorCandidates(
-  error: unknown,
-  seen = new Set<unknown>(),
-): unknown[] {
-  const record = asRecord(error)
-  if (!record || seen.has(error))
-    return [error]
-
-  seen.add(error)
-
-  const candidates = [error]
-  const cause = record.cause
-  if (cause !== undefined) {
-    candidates.push(...collectErrorCandidates(cause, seen))
-  }
-
-  if (Array.isArray(record.errors)) {
-    for (const nested of record.errors) {
-      candidates.push(...collectErrorCandidates(nested, seen))
-    }
-  }
-
-  return candidates
-}
-
-function formatHostPort(source: Record<string, unknown>): string | undefined {
-  const address = stringValue(source.address)
-  const port = numberValue(source.port)
-  if (!address)
-    return undefined
-  return port === undefined ? address : `${address}:${port}`
-}
-
-function formatDetailedRequestError(source: unknown): string | undefined {
-  const record = asRecord(source)
-  if (!record)
-    return undefined
-
-  const code = stringValue(record.code)
-  const syscall = stringValue(record.syscall)
-  const hostPort = formatHostPort(record)
-
-  if (code && hostPort)
-    return [syscall, code, hostPort].filter(Boolean).join(' ')
-
-  return undefined
-}
-
-function getErrorMessage(error: unknown): string | undefined {
-  return stringValue(asRecord(error)?.message)
-}
-
-export function formatHttpRequestError(error: unknown): string {
-  const candidates = collectErrorCandidates(error)
-  const detailedCandidates = candidates
-    .map(candidate => ({
-      message: formatDetailedRequestError(candidate),
-      record: asRecord(candidate),
-    }))
-    .filter(candidate => candidate.message)
-
-  const ipv4Detailed = detailedCandidates.find((candidate) => {
-    return stringValue(candidate.record?.address)?.includes('.') === true
-  })
-
-  if (ipv4Detailed?.message)
-    return ipv4Detailed.message
-
-  if (detailedCandidates[0]?.message)
-    return detailedCandidates[0].message
-
-  const causeMessage = getErrorMessage(getNestedCause(error))
-  if (causeMessage && causeMessage !== 'AggregateError')
-    return causeMessage
-
-  const nestedMessage = candidates
-    .slice(1)
-    .map(candidate => getErrorMessage(candidate))
-    .find(message => message && message !== 'AggregateError')
-
-  if (nestedMessage)
-    return nestedMessage
-
-  if (error instanceof Error && error.message)
-    return error.message
-
-  return String(error)
-}
-
-async function readBodyCapped(
+async function readSseBody(
   body: NodeJS.ReadableStream,
   cap: number,
-): Promise<{ buffer: Buffer, sizeBytes: number, truncated: boolean }> {
+  options: {
+    streamId: string
+    startedAtPerf: number
+    onStart?: () => void
+    onSse?: (update: HttpSseStreamUpdate) => void
+    onStreamReady?: (stop: () => void) => void
+    isCurrent: () => boolean
+    maskError: (error: unknown) => string
+  },
+): Promise<{
+    buffer: Buffer
+    sizeBytes: number
+    truncated: boolean
+    sse: HttpSseResult
+    streamError?: string
+  }> {
   const chunks: Buffer[] = []
+  const parser = new SseStreamParser()
   let received = 0
   let truncated = false
+  let stopped = false
+  let streamError: string | undefined
+  let events: HttpSseEvent[] = []
+  let totalEvents = 0
+  let droppedEvents = 0
+  let pendingEvents: HttpSseEvent[] = []
+  let flushTimer: ReturnType<typeof setTimeout> | undefined
+  let firstBatchSent = false
 
-  for await (const chunk of body as AsyncIterable<Buffer>) {
-    const buf = Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk)
-    if (cap > 0 && received + buf.length > cap) {
-      const remaining = cap - received
-      if (remaining > 0) {
-        chunks.push(buf.subarray(0, remaining))
-        received += remaining
-      }
-      truncated = true
-      break
-    }
-    chunks.push(buf)
-    received += buf.length
+  const destroyBody = () => {
+    const maybeDestroyable = body as unknown as { destroy?: () => void }
+    if (typeof maybeDestroyable.destroy === 'function')
+      maybeDestroyable.destroy()
   }
 
-  if (truncated) {
-    const maybeDestroyable = body as unknown as { destroy?: () => void }
-    if (typeof maybeDestroyable.destroy === 'function') {
-      maybeDestroyable.destroy()
+  options.onStreamReady?.(() => {
+    if (stopped)
+      return
+    stopped = true
+    destroyBody()
+  })
+  options.onStart?.()
+
+  const flushPending = () => {
+    if (flushTimer !== undefined) {
+      clearTimeout(flushTimer)
+      flushTimer = undefined
     }
+    if (!pendingEvents.length || !options.onSse)
+      return
+    const batch = pendingEvents
+    pendingEvents = []
+    options.onSse({
+      type: 'events',
+      streamId: options.streamId,
+      events: batch,
+      sizeBytes: received,
+      durationMs: Math.round(performance.now() - options.startedAtPerf),
+      totalEvents,
+      droppedEvents,
+    })
+  }
+
+  const pushEvents = (parsed: HttpSseEvent[]) => {
+    if (!parsed.length)
+      return
+    totalEvents += parsed.length
+    const bounded = appendBoundedSseEvents(events, parsed, HTTP_SSE_MAX_EVENTS)
+    events = bounded.events
+    droppedEvents += bounded.dropped
+    if (!options.onSse)
+      return
+    pendingEvents.push(...parsed)
+    if (!firstBatchSent) {
+      firstBatchSent = true
+      flushPending()
+    }
+    else if (flushTimer === undefined) {
+      flushTimer = setTimeout(flushPending, 50)
+    }
+  }
+
+  try {
+    for await (const chunk of body as AsyncIterable<Buffer>) {
+      const buf = Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk)
+      if (cap > 0 && received + buf.length > cap) {
+        const remaining = cap - received
+        if (remaining > 0) {
+          const slice = buf.subarray(0, remaining)
+          chunks.push(slice)
+          received += remaining
+          pushEvents(parser.push(slice))
+        }
+        truncated = true
+        destroyBody()
+        break
+      }
+      chunks.push(buf)
+      received += buf.length
+      pushEvents(parser.push(buf))
+    }
+    if (!stopped && !truncated)
+      pushEvents(parser.finish())
+  }
+  catch (error) {
+    if (!stopped && !truncated) {
+      if (!options.isCurrent())
+        throw error
+      streamError = options.maskError(error)
+    }
+  }
+  finally {
+    if (flushTimer !== undefined) {
+      clearTimeout(flushTimer)
+      flushTimer = undefined
+    }
+    if (options.isCurrent())
+      flushPending()
   }
 
   return {
     buffer: Buffer.concat(chunks),
     sizeBytes: received,
     truncated,
+    sse: {
+      events,
+      totalEvents,
+      droppedEvents,
+      ...(stopped ? { stopped: true } : {}),
+    },
+    ...(streamError ? { streamError } : {}),
   }
 }
 
@@ -578,29 +352,6 @@ export function captureExecutionTrace(
   )
 }
 
-/**
- * Убирает значения секретов из текста, который будет записан в vault.
- * Значения сортируются по убыванию длины, чтобы более короткий секрет,
- * являющийся подстрокой более длинного, не ломал замену.
- */
-function maskSecretValues(text: string, secretValues: string[]): string {
-  let result = text
-  for (const value of [...secretValues]
-    .filter(Boolean)
-    .sort((a, b) => b.length - a.length)) {
-    result = result.split(value).join(HTTP_SECRET_MASK)
-    const encoded = encodeURIComponent(value)
-    // `URLSearchParams` кодирует пробел как `+`, а не `%20`, поэтому в query
-    // значение может выглядеть иначе, чем после `encodeURIComponent`.
-    for (const candidate of [encoded, encoded.replace(/%20/g, '+')]) {
-      if (candidate !== value) {
-        result = result.split(candidate).join(HTTP_SECRET_MASK)
-      }
-    }
-  }
-  return result
-}
-
 export function resolveEnvironment(
   environmentId: number | null,
 ): ResolvedEnvironment {
@@ -643,11 +394,17 @@ export interface HttpRunContext {
   isCurrent: () => boolean
 }
 
+export interface HttpExecutionStreamCallbacks {
+  onSse?: (update: HttpSseStreamUpdate) => void
+  onStreamReady?: (stop: () => void) => void
+}
+
 export async function executeHttpRequest(
   payload: HttpExecutePayload,
   run?: HttpRunContext,
   signal?: AbortSignal,
   onSnapshot?: (snapshot: HttpHistorySnapshot) => void,
+  stream?: HttpExecutionStreamCallbacks,
 ): Promise<HttpExecuteResult> {
   const executionId = randomUUID()
   const networkIds: string[] = []
@@ -728,6 +485,7 @@ export async function executeHttpRequest(
   )
   secretValues.push(...sessionSecrets)
   let interpolated = interpolateRequest(payload.request, variables)
+  secretValues.push(...collectAwsSigV4Secrets(interpolated.auth.awsSigV4))
   const subjects = [
     ...(collection?.scopes ?? [{ id: collection?.id ?? null, config }]).map(
       scope => ({
@@ -878,6 +636,8 @@ export async function executeHttpRequest(
                   interpolated.auth.token ?? '',
                   interpolated.auth.password ?? '',
                   interpolated.auth.value ?? '',
+                  ...collectOAuth2Secrets(interpolated.auth.oauth2),
+                  ...collectAwsSigV4Secrets(interpolated.auth.awsSigV4),
                 ])
               : value),
         )
@@ -946,6 +706,8 @@ export async function executeHttpRequest(
         interpolated.auth.token ?? '',
         interpolated.auth.password ?? '',
         interpolated.auth.value ?? '',
+        ...collectOAuth2Secrets(interpolated.auth.oauth2),
+        ...collectAwsSigV4Secrets(interpolated.auth.awsSigV4),
       ])
       try {
         onSnapshot?.(structuredClone(snapshot))
@@ -961,6 +723,7 @@ export async function executeHttpRequest(
 
   const startedAt = Date.now()
   const startedAtPerf = performance.now()
+  let autoOAuth2Updated = false
 
   try {
     if (scripted) {
@@ -1018,6 +781,7 @@ export async function executeHttpRequest(
         throw new Error('HTTP_SCRIPT_FAILED')
       }
       interpolated = next
+      secretValues.push(...collectAwsSigV4Secrets(interpolated.auth.awsSigV4))
     }
     if (controller.signal.aborted)
       throw new DOMException('', 'AbortError')
@@ -1026,8 +790,40 @@ export async function executeHttpRequest(
         throw new Error('GRAPHQL_METHOD')
       interpolated.body = buildGraphqlBody(interpolated.body, variables)
     }
+    if (interpolated.auth.type === 'oauth2') {
+      const token = await resolveOAuth2TokenForExecution({
+        oauth2: interpolated.auth.oauth2,
+        vaultPath,
+        environmentId: payload.environmentId,
+        sessionGeneration: session.generation,
+        isRun: Boolean(run),
+        variables,
+        transport,
+        signal: controller.signal,
+        secretsToMask: [
+          ...secretValues,
+          ...collectOAuth2Secrets(interpolated.auth.oauth2),
+        ].filter(Boolean),
+        onToken: (tokenVar, value) => {
+          autoOAuth2Updated = true
+          variables[tokenVar] = value
+          maskedVariables[tokenVar] = HTTP_SECRET_MASK
+          if (value)
+            secretValues.push(value)
+          if (run)
+            run.variables[tokenVar] = value
+        },
+      })
+      interpolated = {
+        ...interpolated,
+        auth: {
+          ...interpolated.auth,
+          token,
+        },
+      }
+    }
     const headersWithAuth = applyAuth(interpolated.auth, interpolated.headers)
-    const headersObj = toHeadersObject(headersWithAuth)
+    let headersObj = toHeadersObject(headersWithAuth)
     if (
       interpolated.bodyType === 'graphql'
       && !Object.keys(headersObj).some(key => key.toLowerCase() === 'accept')
@@ -1056,6 +852,16 @@ export async function executeHttpRequest(
       interpolated.query,
       transport.encodeUrl,
     )
+    if (interpolated.auth.type === 'awssigv4') {
+      secretValues.push(...collectAwsSigV4Secrets(interpolated.auth.awsSigV4))
+      headersObj = signAwsSigV4({
+        method: interpolated.method,
+        url: finalUrl,
+        headers: headersObj,
+        body: built.body as Buffer | Uint8Array | string | undefined,
+        config: interpolated.auth.awsSigV4,
+      })
+    }
     sentRequest = {
       method: interpolated.method,
       url: finalUrl,
@@ -1077,6 +883,8 @@ export async function executeHttpRequest(
             : '',
     }
     const cookieJar = getHttpCookieJar()
+    const interactiveStream = Boolean(stream?.onSse && !run)
+    const sseBodyTimeout = interactiveStream ? 0 : timeoutMs
     const response = await withHttpCookies(
       cookieJar.enabled(payload.requestId) ? cookieJar : undefined,
       () =>
@@ -1091,7 +899,7 @@ export async function executeHttpRequest(
                 body: built.body as Dispatcher.DispatchOptions['body'],
                 signal: controller.signal,
                 headersTimeout: timeoutMs,
-                bodyTimeout: timeoutMs,
+                bodyTimeout: sseBodyTimeout,
                 maxRedirections: transport.followRedirects
                   ? transport.maxRedirects
                   : 0,
@@ -1102,21 +910,71 @@ export async function executeHttpRequest(
         ),
     )
 
-    const { buffer, sizeBytes, truncated } = await readBodyCapped(
-      response.body as unknown as NodeJS.ReadableStream,
-      transport.maxResponseBytes,
-    )
-
-    const durationMs = Math.round(performance.now() - startedAtPerf)
     const headerEntries = toHeaderEntries(response.headers)
     const contentType = getContentType(response.headers)
     const bodyKind = detectBodyKind(contentType)
+
+    let buffer: Buffer
+    let sizeBytes: number
+    let truncated: boolean
+    let sseResult: HttpSseResult | undefined
+    let streamError: string | undefined
+
+    if (bodyKind === 'sse') {
+      const streamId = payload.streamId ?? executionId
+      if (interactiveStream && timer)
+        clearTimeout(timer)
+      const sseRead = await readSseBody(
+        response.body as unknown as NodeJS.ReadableStream,
+        transport.maxResponseBytes,
+        {
+          streamId,
+          startedAtPerf,
+          onStart: interactiveStream
+            ? () =>
+                stream?.onSse?.({
+                  type: 'start',
+                  streamId,
+                  status: response.statusCode,
+                  headers: headerEntries,
+                })
+            : undefined,
+          onSse: interactiveStream ? stream?.onSse : undefined,
+          onStreamReady: interactiveStream ? stream?.onStreamReady : undefined,
+          isCurrent: current,
+          maskError: (error) => {
+            const message = formatHttpRequestError(error)
+            const isAbort = error instanceof Error && error.name === 'AbortError'
+            if (isAbort)
+              return `Timeout after ${timeoutMs}ms`
+            return secretValues.length ? HTTP_SECRET_MASK : message
+          },
+        },
+      )
+      buffer = sseRead.buffer
+      sizeBytes = sseRead.sizeBytes
+      truncated = sseRead.truncated
+      sseResult = sseRead.sse
+      streamError = sseRead.streamError
+    }
+    else {
+      const capped = await readBodyCapped(
+        response.body as unknown as NodeJS.ReadableStream,
+        transport.maxResponseBytes,
+      )
+      buffer = capped.buffer
+      sizeBytes = capped.sizeBytes
+      truncated = capped.truncated
+    }
+
+    const durationMs = Math.round(performance.now() - startedAtPerf)
     const text = bodyKind === 'binary' ? '' : buffer.toString('utf-8')
 
     const result: HttpExecuteResult = {
       ...(interpolated.bodyType === 'graphql'
         ? { graphql: graphqlResponseState(text, truncated) }
         : {}),
+      ...(sseResult ? { sse: sseResult } : {}),
       status: response.statusCode,
       statusText: '',
       headers: headerEntries,
@@ -1125,6 +983,7 @@ export async function executeHttpRequest(
       durationMs,
       sizeBytes,
       truncated,
+      ...(streamError ? { error: streamError } : {}),
     }
 
     finishHttpNetwork(
@@ -1133,6 +992,8 @@ export async function executeHttpRequest(
         bodyKind,
         sizeBytes,
         responseTruncated: truncated,
+        ...(sseResult?.stopped ? { sseStopped: true } : {}),
+        ...(streamError ? { error: streamError } : {}),
       },
       durationMs,
     )
@@ -1148,6 +1009,9 @@ export async function executeHttpRequest(
     if (evaluated.limit) {
       result.scriptResults = scripted ? scriptResults : undefined
       result.sessionNames = session.names
+    }
+    else if (scripted && streamError) {
+      result.scriptResults = scriptResults
     }
     else if (scripted) {
       applyValues(Object.fromEntries(evaluated.values))
@@ -1196,6 +1060,9 @@ export async function executeHttpRequest(
     else {
       result.sessionNames = commitValues(evaluated.values)
     }
+    if (autoOAuth2Updated && !run) {
+      result.sessionNames = getHttpSession(vaultPath, payload.environmentId).names
+    }
 
     {
       const snapshot = snapshotResult(result)
@@ -1207,7 +1074,7 @@ export async function executeHttpRequest(
         durationMs,
         sizeBytes,
         startedAt,
-        undefined,
+        streamError ? (snapshot?.response.error ?? streamError) : undefined,
         snapshot,
       )
       result.historyId = historyId ?? null
@@ -1218,6 +1085,8 @@ export async function executeHttpRequest(
           interpolated.auth.token ?? '',
           interpolated.auth.password ?? '',
           interpolated.auth.value ?? '',
+          ...collectOAuth2Secrets(interpolated.auth.oauth2),
+          ...collectAwsSigV4Secrets(interpolated.auth.awsSigV4),
         ].filter(Boolean),
         {
           requestId: payload.requestId,
@@ -1286,6 +1155,8 @@ export async function executeHttpRequest(
         ? `Timeout after ${timeoutMs}ms`
         : message === 'HTTP_SCRIPT_FAILED'
           || message === 'HTTP_BODY_FILE_UNAVAILABLE'
+          || message.startsWith('HTTP_OAUTH2_')
+          || message.startsWith('HTTP_AWS_SIGV4_')
           ? message
           : secretValues.length
             ? HTTP_SECRET_MASK
@@ -1299,6 +1170,9 @@ export async function executeHttpRequest(
       const evaluated = evaluateHttpRuntime(runtime, result)
       result.runtimeResults = labelResults(evaluated.results)
       result.sessionNames = commitValues(evaluated.values)
+    }
+    if (autoOAuth2Updated && !run) {
+      result.sessionNames = getHttpSession(vaultPath, payload.environmentId).names
     }
     const snapshot = snapshotResult(result)
     const historyId = appendHistory(
@@ -1320,6 +1194,8 @@ export async function executeHttpRequest(
         interpolated.auth.token ?? '',
         interpolated.auth.password ?? '',
         interpolated.auth.value ?? '',
+        ...collectOAuth2Secrets(interpolated.auth.oauth2),
+        ...collectAwsSigV4Secrets(interpolated.auth.awsSigV4),
       ].filter(Boolean),
       {
         requestId: payload.requestId,

@@ -19,7 +19,42 @@ export type HttpBodyType =
   | 'multipart'
   | 'binary'
 
-export type HttpAuthType = 'inherit' | 'none' | 'bearer' | 'basic' | 'apikey'
+export type HttpAuthType =
+  | 'inherit'
+  | 'none'
+  | 'bearer'
+  | 'basic'
+  | 'apikey'
+  | 'oauth2'
+  | 'awssigv4'
+
+export interface HttpAwsSigV4Config {
+  accessKeyId: string
+  secretAccessKey: string
+  region: string
+  service: string
+  sessionToken?: string
+}
+
+export type HttpOAuth2GrantType =
+  | 'client_credentials'
+  | 'authorization_code_pkce'
+
+export type HttpOAuth2ClientAuth = 'body' | 'header'
+
+export interface HttpOAuth2Config {
+  grantType: HttpOAuth2GrantType
+  authUrl?: string
+  tokenUrl: string
+  clientId?: string
+  clientSecret?: string
+  scope?: string
+  audience?: string
+  redirectUri?: string
+  clientAuth?: HttpOAuth2ClientAuth
+  headerPrefix?: string
+  tokenVariable?: string
+}
 
 export interface HttpHeaderEntry {
   key: string
@@ -51,6 +86,47 @@ export interface HttpAuth {
   token?: string
   username?: string
   password?: string
+  oauth2?: HttpOAuth2Config
+  awsSigV4?: HttpAwsSigV4Config
+}
+
+export interface HttpOAuth2TokenRequestPayload {
+  oauth2: HttpOAuth2Config
+  environmentId: number | null
+  requestId?: number | null
+  folderId?: number | null
+  refresh?: boolean
+  skipCertificateVerification?: boolean
+  timeoutMs?: number
+}
+
+export interface HttpOAuth2StatusPayload {
+  environmentId: number | null
+  tokenVariable?: string
+  requestId?: number | null
+  folderId?: number | null
+}
+
+export interface HttpOAuth2TokenStatus {
+  hasToken: boolean
+  hasRefreshToken: boolean
+  tokenVariable: string
+  tokenType?: string
+  scope?: string
+  expiresAt?: number
+  fetchedAt?: number
+  expired: boolean
+}
+
+export interface HttpOAuth2TokenResult {
+  ok: boolean
+  status?: HttpOAuth2TokenStatus
+  error?: string
+}
+
+export interface HttpOAuth2ClearResult {
+  ok: boolean
+  status: HttpOAuth2TokenStatus
 }
 
 export interface HttpExecuteRequest {
@@ -69,9 +145,28 @@ export interface HttpExecutePayload {
   runtime?: HttpRuntime
   requestId: number | null
   environmentId: number | null
+  streamId?: string
   skipCertificateVerification?: boolean
   timeoutMs?: number
   transport?: import('../../shared/httpTransport').HttpTransport
+}
+
+export interface HttpGraphqlIntrospectPayload {
+  request: HttpExecuteRequest
+  requestId: number | null
+  environmentId: number | null
+  skipCertificateVerification?: boolean
+  timeoutMs?: number
+  transport?: import('../../shared/httpTransport').HttpTransport
+  requestTransport?: import('../../shared/httpTransport').HttpTransport
+}
+
+export interface HttpGraphqlIntrospectResult {
+  ok: boolean
+  introspection?: import('graphql').IntrospectionQuery
+  status?: number | null
+  durationMs: number
+  error?: string
 }
 
 export interface HttpSecretPayload {
@@ -94,7 +189,7 @@ export interface HttpSecretMutationResult {
   error?: HttpSecretMutationError
 }
 
-export type HttpResponseBodyKind = 'text' | 'json' | 'binary'
+export type HttpResponseBodyKind = 'text' | 'json' | 'binary' | 'sse'
 
 export interface HttpExecuteResult {
   historyId?: number | null
@@ -107,6 +202,7 @@ export interface HttpExecuteResult {
     location?: string
   }[]
   graphql?: import('../../shared/httpGraphql').GraphqlResponseState
+  sse?: import('../../shared/httpSse').HttpSseResult
   scriptResults?: HttpScriptResult[]
   runtimeResults?: {
     extractions: HttpRuntimeResult[]

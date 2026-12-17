@@ -1,7 +1,7 @@
 import Elysia, { t } from 'elysia'
 import { commonQuery } from './common/query'
 
-const httpMethod = t.Union([
+export const httpMethod = t.Union([
   t.Literal('GET'),
   t.Literal('POST'),
   t.Literal('PUT'),
@@ -11,7 +11,7 @@ const httpMethod = t.Union([
   t.Literal('OPTIONS'),
 ])
 
-const httpBodyType = t.Union([
+export const httpBodyType = t.Union([
   t.Literal('none'),
   t.Literal('json'),
   t.Literal('graphql'),
@@ -27,23 +27,50 @@ const httpAuthType = t.Union([
   t.Literal('bearer'),
   t.Literal('apikey'),
   t.Literal('basic'),
+  t.Literal('oauth2'),
+  t.Literal('awssigv4'),
 ])
 
-const httpHeaderEntry = t.Object({
+export const httpAwsSigV4Config = t.Object({
+  accessKeyId: t.String({ maxLength: 32768 }),
+  secretAccessKey: t.String({ maxLength: 32768 }),
+  region: t.String({ maxLength: 256 }),
+  service: t.String({ maxLength: 256 }),
+  sessionToken: t.Optional(t.String({ maxLength: 32768 })),
+})
+
+export const httpOAuth2Config = t.Object({
+  grantType: t.Union([
+    t.Literal('client_credentials'),
+    t.Literal('authorization_code_pkce'),
+  ]),
+  authUrl: t.Optional(t.String({ maxLength: 8192 })),
+  tokenUrl: t.String({ maxLength: 8192 }),
+  clientId: t.Optional(t.String({ maxLength: 32768 })),
+  clientSecret: t.Optional(t.String({ maxLength: 32768 })),
+  scope: t.Optional(t.String({ maxLength: 32768 })),
+  audience: t.Optional(t.String({ maxLength: 32768 })),
+  redirectUri: t.Optional(t.String({ maxLength: 8192 })),
+  clientAuth: t.Optional(t.Union([t.Literal('body'), t.Literal('header')])),
+  headerPrefix: t.Optional(t.String({ maxLength: 128 })),
+  tokenVariable: t.Optional(t.String({ maxLength: 128 })),
+})
+
+export const httpHeaderEntry = t.Object({
   key: t.String(),
   value: t.String(),
   description: t.Optional(t.String()),
   enabled: t.Optional(t.Boolean()),
 })
 
-const httpQueryEntry = t.Object({
+export const httpQueryEntry = t.Object({
   key: t.String(),
   value: t.String(),
   description: t.Optional(t.String()),
   enabled: t.Optional(t.Boolean()),
 })
 
-const httpFormDataEntry = t.Object({
+export const httpFormDataEntry = t.Object({
   enabled: t.Optional(t.Boolean()),
   description: t.Optional(t.String()),
   key: t.String(),
@@ -51,7 +78,7 @@ const httpFormDataEntry = t.Object({
   value: t.String(),
 })
 
-const httpAuth = t.Object({
+export const httpAuth = t.Object({
   type: httpAuthType,
   key: t.Optional(t.String()),
   value: t.Optional(t.String()),
@@ -59,6 +86,8 @@ const httpAuth = t.Object({
   token: t.Optional(t.String()),
   username: t.Optional(t.String()),
   password: t.Optional(t.String()),
+  oauth2: t.Optional(httpOAuth2Config),
+  awsSigV4: t.Optional(httpAwsSigV4Config),
 })
 
 const httpRequestsAdd = t.Object({
